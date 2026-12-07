@@ -310,15 +310,25 @@ window.addEventListener("unhandledrejection",e=>DashboardLog.error("unhandledrej
 
 function normKey(v){return String(v??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase().replace(/[^A-Z0-9]+/g," ").trim().replace(/\s+/g," ")}
 function build(){DashboardLog.info("build.start",{filters:sel,coordFilter,current});
-  const rows=DATA.bl.map(r=>({cf:r[0],cod:+r[1],cliente:r[2],seg:r[3],vend:r[4],trilha:r[6],grupo:r[8],
+  const discarded=[],cfClean=v=>String(v??"").replace(/\s+/g," ").trim(),loadedKeys=new Set();
+  const allRows=DATA.bl.map(r=>({cf:cfClean(r[0]),cod:+r[1]||0,cliente:r[2],seg:r[3],vend:r[4],trilha:r[6],grupo:r[8],
     base:+r[9]||0,dg:+r[10]||0,defl:+r[11]||0,liq:+r[12]||0,aceite:parseDate(r[13]),
     cim:+r[14]||0,colas:+r[15]||0,media6Cim:+r[14]||0,media6Col:+r[15]||0,media6:+r[16]||0,targetLinhaCim:r[17]===""||r[17]==null?null:+r[17],targetLinhaCol:r[18]===""||r[18]==null?null:+r[18],csCim:r[19]===""||r[19]==null?null:+r[19],csCol:r[20]===""||r[20]==null?null:+r[20],tgtCim:r[23]===""||r[23]==null?null:+r[23],tgtColas:r[24]===""||r[24]==null?null:+r[24],statusTargetGT:r[25]||"",gtOutubro:r[26]||""}))
-    .filter(r=>r.cf&&r.cod&&["cf","trilha","vend","seg"].every(k=>!sel[k]||r[k]==sel[k])&&(!statusFilter||r.gtOutubro===statusFilter));
+    ;
+  // cf agrupado por chave normalizada (maiúsculas/acentos/espaços) para não separar nem perder clientes
+  const canon=new Map();allRows.forEach(r=>{const k=normKey(r.cf);if(k&&!canon.has(k))canon.set(k,r.cf);if(k)r.cf=canon.get(k)});
+  const rows=allRows.filter(r=>{
+    if(!r.cf){discarded.push({cliente:r.cliente,cod:r.cod,motivo:"sem Cliente Final"});return false}
+    loadedKeys.add(normKey(r.cf));
+    const bad=["cf","trilha","vend","seg"].find(k=>sel[k]&&(k==="cf"?normKey(r[k])!==normKey(sel[k]):r[k]!=sel[k]));
+    if(bad){discarded.push({cliente:r.cf,cod:r.cod,motivo:"filtro ativo: "+bad+" = "+sel[bad]});return false}
+    if(statusFilter&&r.gtOutubro!==statusFilter){discarded.push({cliente:r.cf,cod:r.cod,motivo:"filtro Analisado pela GT = "+statusFilter});return false}
+    return true});
   const qByCf={};
-  DATA.qk.forEach(q=>{const k=normKey(q[0]);(qByCf[k]=qByCf[k]||[]).push(q)});
+  DATA.qk.forEach(q=>{q=[q[0],q[1],+q[2]||0,+q[3]||0,+q[4]||0,+q[5]||0];const k=normKey(q[0]);(qByCf[k]=qByCf[k]||[]).push(q)});
   const splitByCf={};
   (DATA.split||[]).forEach(x=>{const [cf,label,value]=Array.isArray(x)?x:[x.cf,x.label,x.value];const k=normKey(cf);(splitByCf[k]=splitByCf[k]||[]).push({label,value:+value||0})});
-  const dgByCod={};(DATA.dg||[]).forEach(d=>{(dgByCod[d[0]]=dgByCod[d[0]]||[]).push(d)});
+  const dgByCod={};(DATA.dg||[]).forEach(d=>{(dgByCod[+d[0]]=dgByCod[+d[0]]||[]).push([+d[0],d[1],+d[2]||0])});
   const groups=new Map();
   rows.forEach(r=>{if(!groups.has(r.cf))groups.set(r.cf,[]);groups.get(r.cf).push(r)});
   // target do cliente final = soma dos targets de todos os códigos
@@ -340,7 +350,7 @@ function build(){DashboardLog.info("build.start",{filters:sel,coordFilter,curren
     (qByCf[normKey(c.cf)]||[]).forEach(q=>{const m=mm[q[1]]||(mm[q[1]]={v:0,m:0,cim:0,col:0});m.v+=q[2];m.m+=q[3];m.cim+=q[4]||0;m.col+=q[5]||0});
         c.months=Object.keys(mm).map(Number).sort((a,b)=>a-b).map(ym=>({ym,v:mm[ym].v,m:mm[ym].m,cim:mm[ym].cim,col:mm[ym].col}));
     const av=a=>a.length?a.reduce((s,x)=>s+x.v,0)/a.length:null;
-    const dm={};uniq.forEach(x=>(dgByCod[x.cod]||[]).forEach(d=>{dm[d[1]]=(dm[d[1]]||0)+d[2]}));
+    const dm={};uniq.forEach(x=>(dgByCod[+x.cod]||[]).forEach(d=>{dm[d[1]]=(dm[d[1]]||0)+d[2]}));
     c.dgMonths=Object.keys(dm).map(Number).sort((a,b)=>a-b).map(ym=>({ym,v:dm[ym]}));
     c.split=splitByCf[normKey(c.cf)]||[];
     const ant=c.months.filter(x=>x.ym<c.aceiteYm),dep=c.months.filter(x=>x.ym>c.aceiteYm);
@@ -356,8 +366,14 @@ function build(){DashboardLog.info("build.start",{filters:sel,coordFilter,curren
       c.why="Margem líquida negativa ("+brl(c.liq)+"); "+(c.cresceu?"volume cresceu "+nf(c.growth*100,1)+"%":"targets atingidos")+(c.metas&&c.cresceu?" e targets atingidos.":".")}
     else{c.rec="Retirar";c.why="Margem líquida negativa ("+brl(c.liq)+"), sem crescimento de volume e targets não atingidos."}
     return c});
-  if(coordFilter)clients=clients.filter(c=>c.cf===selectedBeforeBuild||(coordFilter==="__none__"?!(decStore[c.cf]||{}).coord:(decStore[c.cf]||{}).coord===coordFilter));
+  if(coordFilter)clients=clients.filter(c=>{const ok=c.cf===selectedBeforeBuild||(coordFilter==="__none__"?!(decStore[c.cf]||{}).coord:(decStore[c.cf]||{}).coord===coordFilter);if(!ok)discarded.push({cliente:c.cf,motivo:"filtro Decisão Coordenador = "+coordFilter});return ok});
   clients.sort((a,b)=>ORDER[a.rec]-ORDER[b.rec]||a.liq-b.liq);
+  // AUDITORIA TEMPORÁRIA
+  const noChart=clients.filter(c=>!c.months.length).map(c=>({cliente:c.cf,motivo:"sem meses na aba QLIK (sem gráficos)"}));
+  const audit={clientesCarregados:loadedKeys.size,clientesExibidos:clients.length,descartados:discarded,semDadosMensais:noChart};
+  console.log("[AUDITORIA 3x] carregados:",audit.clientesCarregados,"exibidos:",audit.clientesExibidos,"descartados:",discarded.length);
+  if(discarded.length)console.table(discarded);if(noChart.length)console.table(noChart);
+  DashboardLog.info("audit.clients",audit);
 }
 
 function init(){
@@ -623,11 +639,11 @@ function monthlyVariation(ms,key,bars,L,step,T){
   return s;
 }
 function tgtChart(label,key,lineTarget,gtTarget,c){
-  const ms=c.months;if(!ms.length||!c.aceite)return "";
-  // mês do aceite só é completo se o aceite foi no dia 1
-  const full=c.aceite.getUTCDate()==1,cut=c.aceiteYm;
-  const pre=ms.filter(m=>m.ym<cut).slice(-6);
-  const post=ms.filter(m=>full?m.ym>=cut:m.ym>cut);
+  const ms=c.months,hasAc=!!c.aceite;
+  if(!ms.length)return `<div class="card"><h3>${label}</h3><div class="empty">Sem dados mensais</div></div>`;
+  // mês do aceite só é completo se o aceite foi no dia 1; sem aceite, todos os meses entram como acompanhamento
+  const full=hasAc&&c.aceite.getUTCDate()==1,cut=c.aceiteYm;
+  const post=!hasAc?ms.slice():ms.filter(m=>full?m.ym>=cut:m.ym>cut);
   // A Média 6M já vem pronta da 3X BL: O para Cimentos e P para Colantes.
   const avgPre=key==="cim"?c.media6Cim:key==="col"?c.media6Col:null;
   const avgPost=post.length?post.reduce((s,m)=>s+m[key],0)/post.length:null;
@@ -637,10 +653,10 @@ function tgtChart(label,key,lineTarget,gtTarget,c){
   if(avgPre!=null)bars.push({lbl:"Média 6M antes",v:avgPre,pre:true});
   post.forEach(m=>bars.push({lbl:ymLabel(m.ym),v:m[key]}));
   const W=455,H=342,L=16,R=74,T=72,B=52,n=bars.length||1,step=(W-L-R)/n;
-  const mx=axisMax(Math.max(lineTarget||0,gtTarget||0,...bars.map(b=>b.v))*1.1);
+  const mx=axisMax(Math.max(lineTarget||0,gtTarget||0,...bars.map(b=>+b.v||0))*1.1);
   const y=v=>T+(H-T-B)*(1-v/mx),bw=Math.min(44,step*.6);
   let s="";
-  if(bars.length>1)s+=`<rect x="${L+step}" y="${T-6}" width="${W-R-L-step}" height="${H-B-T+6}" fill="#eff6ff" rx="6"/>`;
+  if(hasAc&&bars.length>1)s+=`<rect x="${L+step}" y="${T-6}" width="${W-R-L-step}" height="${H-B-T+6}" fill="#eff6ff" rx="6"/>`;
   for(let i=0;i<=4;i++){const v=mx*i/4;s+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="#eef2f7"/>`}
   bars.forEach((b,i)=>{
     const x=L+step*i+step/2,ok=lineTarget!=null&&b.v>=lineTarget,col=b.pre?"#94a3b8":ok?"#16a34a":"#0a6ebd";
@@ -672,7 +688,7 @@ function tgtChart(label,key,lineTarget,gtTarget,c){
     s+=`<line x1="${W-R}" x2="${W-R+7}" y1="${gtY}" y2="${gtY}" stroke="#dc2626" stroke-width="2"/>`;
     s+=`<text x="${W-R+10}" y="${gtTy+3}" font-size="9.5" text-anchor="start" font-weight="700" fill="#dc2626">Target GT ${nf(gtTarget,1)} t</text>`;
   }
-  if(bars.length>1){const x=L+step,lab="Início da campanha · "+fdate(c.aceite),w=lab.length*6.4+16;
+  if(hasAc&&bars.length>1){const x=L+step,lab="Início da campanha · "+fdate(c.aceite),w=lab.length*6.4+16;
     s+=`<line x1="${x}" x2="${x}" y1="${T-6}" y2="${H-B}" stroke="#dc2626" stroke-width="2.5"/><rect x="${x-6}" y="6" width="${w}" height="22" rx="11" fill="#dc2626"/><text x="${x+2}" y="21" font-size="11" font-weight="700" fill="#fff">${lab}</text>`}
   if(!bars.length)s+=`<text x="${W/2}" y="${H/2}" text-anchor="middle" fill="#64748b">Sem dados</text>`;
   const momTxt="";
@@ -771,8 +787,8 @@ $("file").onchange=async e=>{
     const blSheet=wb.SheetNames.find(x=>x.trim().toUpperCase()==="3X BL")||wb.SheetNames.find(x=>x.trim().toUpperCase()==="3X BL - FORMULA"); if(!blSheet)throw new Error("aba 3X BL não encontrada"); const rawBl=XLSX.utils.sheet_to_json(wb.Sheets[blSheet],{header:1,range:2,raw:true,defval:null}).filter(r=>r[1]&&r[2]); const normStatus=v=>{const k=normKey(v);return k==="NOVO"?"Novo":k==="AVALIAR"?"Avaliar":/^(?:MANTER|MANTEM)(?: NA 3 ?X)?$/.test(k)?"Mantém na 3x":String(v||"").trim()}; const bl=rawBl.map(r=>[...r.slice(1,22),null,null,r[22],r[23],null,normStatus(r[0])]);
     const ql=XLSX.utils.sheet_to_json(g("QLIK"),{header:1,range:1,raw:true,defval:null});
     const cods=new Set(bl.map(r=>+r[1])),cfs=new Set(bl.map(r=>normKey(r[0]))),agg={};
-    ql.forEach(r=>{const codeCf=new Map(bl.map(x=>[+x[1],String(x[0]||"").trim()]));const cf=codeCf.get(+r[2])||String(r[10]??"").trim(),cfk=normKey(cf);if(!cf||cf==="-"||!cfs.has(cfk))return;const m=MES.indexOf(String(r[1]).toLowerCase().slice(0,3));if(m<0)return;
-      const ym=(+r[0])*100+(m+1),k=cfk+"|"+ym,a=agg[k]||(agg[k]=[cf,ym,0,0,0,0]);const vol=+r[8]||0,pr=String(r[7]||"").trim().toLowerCase();a[2]+=vol;a[3]+=+r[9]||0;if(pr==="cimentos")a[4]+=vol;else if(pr==="colantes"||pr==="colas")a[5]+=vol});
+    ql.forEach(r=>{const codeCf=new Map(bl.map(x=>[+x[1],String(x[0]||"").trim()]));const cf=codeCf.get(+r[2])||String(r[10]??"").trim(),cfk=normKey(cf);if(!cf||cf==="-"||!cfs.has(cfk)){if(r[2]||r[10])console.warn("[AUDITORIA 3x] linha QLIK descartada: cliente sem correspondência na 3X BL",{cod:r[2],cf:r[10]});return}const m=MES.indexOf(String(r[1]).toLowerCase().slice(0,3));if(m<0){console.warn("[AUDITORIA 3x] linha QLIK descartada: mês inválido",{cf,mes:r[1]});return}
+      const ym=(+r[0])*100+(m+1),k=cfk+"|"+ym,a=agg[k]||(agg[k]=[cf,ym,0,0,0,0]);const vol=+r[8]||0,pr=String(r[7]||"").trim().toLowerCase();a[2]+=vol;a[3]+=+r[9]||0;if(/cimento/.test(pr))a[4]+=vol;else if(/colante/.test(pr)||/^colas?$/.test(pr))a[5]+=vol});
     DATA={bl:bl.map(r=>r.map(x=>x instanceof Date?x.toISOString():x)),qk:Object.values(agg),dg:readDg(wb,cods),split:readSplit(wb)};
     init();
   }catch(err){alert("Não foi possível ler o arquivo: "+err.message)}
